@@ -1,0 +1,250 @@
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+from .colours import C, color
+from .config_store import CONFIG, _CONFIG_FILE, _DEFAULT_CONFIG, save_config
+from .context import Ctx, is_weak_password, mask_secret, mode_str
+from .demo import run_demo
+from .discovery import discover
+from .identity import __author__, __version__, __website__
+from .output import _safe_name, offer_clipboard, offer_export, offer_save
+from .render import render_findings, render_result, top_actions
+from .rules import RULES
+from .scoring import audit_targets, filter_min
+from .severity import CATEGORIES, PRODUCTS, SEVERITIES, _SEV_PENALTY, sev_label
+from .templates import HARDENED_TEMPLATES, explain_rule
+from .ui import ask, confirm, err, hint, info, menu_choice, ok, print_header, progress_bar, section, spinner_run, table, warn
+from .vnc_crypto import vnc_decrypt_passwd_file
+
+_LAST: Dict[str, Any] = {}
+
+def _ask_path(prompt: str, must_dir: bool = False, allow_dir: bool = False) -> Optional[Path]:
+    raw = ask(prompt).strip().strip("'\"")
+    if not raw:
+        err("No path entered.")
+        return None
+    p = Path(raw).expanduser()
+    if must_dir and not p.is_dir():
+        err("Not a directory: " + str(p))
+        return None
+    if not must_dir and not (p.is_file() or (allow_dir and p.is_dir())):
+        err("Not found: " + str(p))
+        return None
+    return p
+
+def _run_and_show(targets: Dict[str, List[Path]], ctx: Ctx, label: str = "") -> None:
+    allp = [p for v in targets.values() for p in v]
+    if not allp:
+        warn("Nothing to audit.")
+        return
+    for i, p in enumerate(allp, 1):
+        print(progress_bar(i, len(allp), label=ctx.display(p)[-40:]), end="\r")
+    print()
+    res = spinner_run(lambda: audit_targets(targets, ctx), "auditing")
+    _show_result(res, label)
+
+def _show_result(res: Dict[str, Any], label: str) -> None:
+    res = filter_min(res, CONFIG.get("min_severity", "info"))
+    _LAST["result"] = res
+    render_result(res, verbose=True)
+    acts = top_actions(res)
+    if acts:
+        section("Top priority fixes")
+        for i, f in enumerate(acts, 1):
+            print("  │ " + str(i) + ". " + sev_label(f["severity"]) + " " + f["title"])
+    offer_export(res, label)
+
+_PRODUCT_HINTS: Dict[str, Tuple[str, str, bool]] = {
+    "xrdp": ("Usually /etc/xrdp/xrdp.ini — Globals, Channels, session sections.",
+             "Path to xrdp.ini", False),
+    "sesman": ("Usually /etc/xrdp/sesman.ini — AllowRootLogin, MaxLoginRetry, clipboard.",
+               "Path to sesman.ini", False),
+    "tigervnc": ("TigerVNC config (~/.vnc/config), vncserver-config-* or a systemd unit.",
+                 "Path to TigerVNC config / unit", True),
+    "x11vnc": ("x11vncrc, a wrapper script, or systemd unit with ExecStart=x11vnc ...",
+               "Path to x11vnc config / unit", True),
+    "tightvnc": ("TightVNC / WinVNC ini or registry export.",
+                 "Path to TightVNC config", True),
+}
+
+def _module_audit_product(product: str) -> None:
+    print_header("Audit a " + PRODUCTS[product] + " configuration")
+    h, prompt, allow_dir = _PRODUCT_HINTS[product]
+    hint(h)
+    p = _ask_path(prompt, allow_dir=allow_dir)
+    if p:
+        _run_and_show({product: [p]}, Ctx(None), _safe_name(str(p)))
+
+def _discover_and_run(base: Path, ctx: Ctx, label: str) -> None:
+    info("Discovering xrdp / sesman / VNC configuration under " + str(base) + " ...")
+    found = spinner_run(lambda: discover(base), "discovering")
+    n = sum(len(v) for v in found.values())
+    if not n:
+        warn("No xrdp / VNC configuration found under " + str(base))
+        return
+    for k, v in found.items():
+        for f in v:
+            ok(k.ljust(10) + " " + ctx.display(f))
+    _run_and_show(found, ctx, label)
+
+def module_audit_root() -> None:
+    print_header("Audit an offline filesystem tree (--root)")
+    hint("e.g. a mounted image, container export or backup — absolute paths resolve inside the root.")
+    p = _ask_path("Root directory", must_dir=True)
+    if not p:
+        return
+    ctx = Ctx(str(p))
+    _discover_and_run(ctx.root or p, ctx, _safe_name(str(p)))
+
+def module_scan_local() -> None:
+    print_header("Scan this host")
+    hint("Searches /etc/xrdp, /etc/tigervnc, ~/.vnc, systemd units ... Read-only, no network.")
+    _discover_and_run(Path("/"), Ctx(None), "localhost")
+
+def module_category_view() -> None:
+    res = _LAST.get("result")
+    if not res:
+        warn("Run an audit first.")
+        return
+    print_header("Findings by category")
+    keys = list(CATEGORIES)
+    opts = {str(i): CATEGORIES[k] for i, k in enumerate(keys, 1)}
+    ch = menu_choice(opts, "Category")
+    if not ch:
+        return
+    cat = keys[int(ch) - 1]
+    for r in res["reports"]:
+        print_header(r["target"])
+        render_findings(r, verbose=True, categories=[cat])
+
+def module_vnc_passwd() -> None:
+    print_header("VNC password file inspector")
+    hint("Decrypts a classic VNC passwd file offline (DES bit-reversal). Never printed in full unless show_secrets.")
+    p = _ask_path("Path to passwd file")
+    if not p:
+        return
+    full, view = vnc_decrypt_passwd_file(p)
+    if full is None:
+        err("Could not read/decrypt " + str(p))
+        return
+    info("mode " + mode_str(p))
+    if full == "":
+        err("Full-control password is BLANK")
+    elif is_weak_password(full):
+        warn("Full-control password is WEAK: " + mask_secret(full))
+    else:
+        ok("Full-control password: " + mask_secret(full) + " (len " + str(len(full)) + ")")
+    if view is not None:
+        if view == full:
+            warn("View-only password equals full-control password")
+        else:
+            info("View-only password: " + mask_secret(view))
+
+def module_rules() -> None:
+    print_header("Rule catalogue")
+    rows = []
+    for rid, r in sorted(RULES.items()):
+        rows.append([rid, sev_label(r["severity"]), r["product"], r["title"], r["cwe"], r["mitre"]])
+    table(["ID", "Severity", "Product", "Title", "CWE", "ATT&CK"], rows, max_col=56)
+    print()
+    info(str(len(RULES)) + " rules.")
+
+def module_explain() -> None:
+    print_header("Explain a rule")
+    rid = ask("Rule ID (e.g. ORX-001 or 1)")
+    txt = explain_rule(rid) if rid else None
+    if not txt:
+        err("Unknown rule: " + rid)
+        return
+    print(color(txt, C.WHITE))
+
+def module_demo() -> None:
+    print_header("Self-test demo")
+    rc = run_demo(verbose=confirm("Show the full demo reports?", False))
+    if rc == 0:
+        ok("Demo exit code 0")
+    else:
+        err("Demo exit code " + str(rc))
+
+def module_hardening_template() -> None:
+    print_header("Hardened configuration templates")
+    opts = {"1": "xrdp.ini", "2": "sesman.ini", "3": "TigerVNC config", "4": "x11vncrc"}
+    ch = menu_choice(opts, "Template")
+    if not ch:
+        return
+    key = {"1": "xrdp", "2": "sesman", "3": "tigervnc", "4": "x11vnc"}[ch]
+    fname, text = HARDENED_TEMPLATES[key]
+    print(color(text, C.GREEN))
+    offer_save(text, fname)
+    offer_clipboard(text)
+
+def module_settings() -> None:
+    while True:
+        print_header("Settings")
+        keys = list(_DEFAULT_CONFIG)
+        for i, k in enumerate(keys, 1):
+            print(f"  {color(f'[{i}]', C.GREEN)}  {k:<22} {color(str(CONFIG[k])[:60], C.CYAN)}")
+        print(f"  {color('[R]', C.YELLOW)}  Reset defaults")
+        print(f"  {color('[B]', C.RED)}  Back")
+        ch = ask("Choose").upper()
+        if ch in ("B", ""):
+            return
+        if ch == "R":
+            CONFIG.clear(); CONFIG.update(_DEFAULT_CONFIG)
+            save_config(CONFIG); ok("Defaults restored."); continue
+        if not ch.isdigit() or not 1 <= int(ch) <= len(keys):
+            err("Invalid choice."); continue
+        k = keys[int(ch) - 1]
+        cur = CONFIG[k]
+        if isinstance(cur, bool):
+            CONFIG[k] = not cur
+            if k == "show_secrets" and CONFIG[k]:
+                warn("Secrets will be printed in clear text in reports.")
+        else:
+            v = ask(f"New value for {k}", str(cur))
+            try:
+                if isinstance(cur, int):
+                    nv: Any = int(v)
+                    if not 1 <= nv <= 100000:
+                        raise ValueError("value must be 1–100000")
+                elif k == "min_severity":
+                    if v not in SEVERITIES:
+                        raise ValueError("one of " + ", ".join(SEVERITIES))
+                    nv = v
+                elif k == "fail_on":
+                    if v not in SEVERITIES + ["none"]:
+                        raise ValueError("one of none, " + ", ".join(SEVERITIES[:5]))
+                    nv = v
+                else:
+                    nv = v
+                CONFIG[k] = nv
+            except ValueError as e:
+                err(f"Invalid value: {e}"); continue
+            if k == "save_dir":
+                try:
+                    Path(CONFIG[k]).expanduser().mkdir(parents=True, exist_ok=True)
+                    ok(f"Save dir → {Path(CONFIG[k]).expanduser().resolve()}")
+                except OSError as e:
+                    err(f"Cannot create directory: {e}")
+        if save_config(CONFIG):
+            ok(f"{k} = {CONFIG[k]}")
+
+def module_about() -> None:
+    print_header("About OXrdpX")
+    print()
+    info(f"Version : {__version__} — Professional Edition")
+    info(f"Author  : {__author__}")
+    info(f"Website : {__website__}")
+    info(f"Config  : {_CONFIG_FILE}")
+    info(f"Rules   : {len(RULES)}")
+    print()
+    section("Scoring model")
+    for s in SEVERITIES[:4]:
+        print(f"  │ {sev_label(s)} penalty {_SEV_PENALTY[s]}")
+    print()
+    hint("Offline by design: files are only read — never modified, no network connections.")
+    hint("Covers xrdp.ini, sesman.ini, TigerVNC, x11vnc, TightVNC and related units.")
+    hint("VNC passwords are decrypted offline and always masked unless show_secrets is enabled.")
+    hint("Audit only systems you own or are authorised to assess.")

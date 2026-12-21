@@ -1,0 +1,13 @@
+#!/usr/bin/env xdg-open
+
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=OXrdpX
+Comment=Offline remote-desktop server configuration auditor — xrdp / sesman / TigerVNC / x11vnc / TightVNC
+Exec=OXrdpX
+Icon=/usr/share/icons/Owl.png
+Terminal=true
+Categories=ONet;
+Keywords=OXrdpX;owlsec;security;xrdp;vnc;tigervnc;x11vnc;rdp;tls;
+StartupNotify=true
