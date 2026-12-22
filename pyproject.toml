@@ -8,7 +8,7 @@ version = "1.0"
 description = "Offline, read-only remote-desktop server configuration auditor for xrdp, xrdp-sesman, TigerVNC, x11vnc and TightVNC — parses INI / key-value / flag / x11vnc configs, decodes VNC password files (DES) and X.509 certificates (pure-Python DER), and audits encryption, TLS, authentication, lockout, channel redirection, exposure, logging, unit-file secrets and permissions; severity-scored into a grade with hardened templates and TXT / Markdown / JSON / CSV / SARIF export"
 readme = "README.md"
 requires-python = ">=3.8"
-license = { text = "GPL-3.0" }
+license = { text = "GPL-3.0-only" }
 authors = [{ name = "khaled.s.haddad" }]
 keywords = ["xrdp", "vnc", "tigervnc", "x11vnc", "rdp", "tls", "security-audit", "sarif", "owlsec"]
 classifiers = [
