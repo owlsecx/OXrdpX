@@ -5,8 +5,7 @@ from typing import List, Optional, Tuple
 
 _VNC_BITREV = bytes(int("{:08b}".format(i)[::-1], 2) for i in range(256))
 
-# Minimal DES implementation sufficient to decrypt the 8-byte VNC challenge store.
-# S-boxes and tables (standard DES).
+# DES (FIPS 46-3), needed only for the VNC password file.
 _DES_IP = [58,50,42,34,26,18,10,2,60,52,44,36,28,20,12,4,62,54,46,38,30,22,14,6,64,56,48,40,32,24,16,8,
            57,49,41,33,25,17,9,1,59,51,43,35,27,19,11,3,61,53,45,37,29,21,13,5,63,55,47,39,31,23,15,7]
 _DES_FP = [40,8,48,16,56,24,64,32,39,7,47,15,55,23,63,31,38,6,46,14,54,22,62,30,37,5,45,13,53,21,61,29,
@@ -78,30 +77,24 @@ def _des_crypt_block(block8: bytes, subkeys: List[int], decrypt: bool = False) -
     pre = ((r & 0xFFFFFFFF) << 32) | (l & 0xFFFFFFFF)
     return _des_permute(pre, _DES_FP, 64).to_bytes(8, "big")
 
+# vncpasswd encrypts the password with this fixed key (vncauth.c); the bits of
+# every key byte are reversed.
+_VNC_KEY = bytes(_VNC_BITREV[b] for b in (23, 82, 107, 6, 35, 78, 88, 7))
+
+
+def vnc_encrypt_passwd(password: str) -> bytes:
+    """The 8 bytes that vncpasswd stores for a password."""
+    raw = password.encode("latin-1", errors="replace")[:8].ljust(8, b"\x00")
+    return _des_crypt_block(raw, _des_key_schedule(_VNC_KEY))
+
+
 def vnc_decrypt_passwd(data: bytes) -> Optional[str]:
-    """Decrypt a classic 8-byte (or 16-byte view-only) VNC password file."""
-    if not data:
+    """Password of one 8-byte block of a VNC password file, None if it is none."""
+    if len(data) < 8:
         return None
-    raw = data[:8]
-    if len(raw) < 8:
-        raw = raw + b"\x00" * (8 - len(raw))
-    # Known plaintext attack: encrypt known plaintext with candidate? Actually VNC stores
-    # DES_encrypt(password_key, fixed_challenge). The key is bit-reversed password padded to 8.
-    # Decryption: treat stored bytes as ciphertext under key = bitrev(pw). Without pw we cannot
-    # invert uniquely — BUT the historical `vncpasswd` stores ciphertext of an 8-byte known
-    # plaintext under the password-as-key. The known plaintext is 23 45 67 89 ab cd ef 01? Actually
-    # the file IS the 8-byte DES key (bit-reversed password) used later for the challenge.
-    # the portable approach used by d3des tools: bit-reverse each stored byte to recover the
-    # password bytes directly (VNC password file = bit-reversed password padded with NULs).
-    # That is what TigerVNC/LibVNC write: the 8-byte key material, not a ciphertext.
-    try:
-        pw_bytes = bytes(_VNC_BITREV[b] for b in raw)
-        # stop at first NUL
-        if b"\x00" in pw_bytes:
-            pw_bytes = pw_bytes[:pw_bytes.index(b"\x00")]
-        return pw_bytes.decode("latin-1", errors="replace")
-    except Exception:
-        return None
+    raw = _des_crypt_block(data[:8], _des_key_schedule(_VNC_KEY), decrypt=True).rstrip(b"\x00")
+    return None if b"\x00" in raw else raw.decode("latin-1")
+
 
 def vnc_decrypt_passwd_file(path: Path) -> Tuple[Optional[str], Optional[str]]:
     """Return (full_password, viewonly_password)."""
@@ -109,6 +102,6 @@ def vnc_decrypt_passwd_file(path: Path) -> Tuple[Optional[str], Optional[str]]:
         data = path.read_bytes()
     except OSError:
         return None, None
-    full = vnc_decrypt_passwd(data[:8]) if len(data) >= 8 else vnc_decrypt_passwd(data)
+    full = vnc_decrypt_passwd(data)
     view = vnc_decrypt_passwd(data[8:16]) if len(data) >= 16 else None
     return full, view

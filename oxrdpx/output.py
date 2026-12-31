@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .presence import path_exists, path_is_dir
 import re
 import subprocess
 import sys
@@ -54,7 +55,7 @@ def offer_save(result: str, default_name: str, ask_first: bool = True) -> None:
         if not custom:
             err("No path entered."); return
         custom_p = Path(custom).expanduser()
-        if custom_p.suffix and not custom_p.is_dir():
+        if custom_p.suffix and not path_is_dir(custom_p):
             _write_file(custom_p, result)
             return
         base_dir = custom_p
@@ -67,7 +68,7 @@ def offer_save(result: str, default_name: str, ask_first: bool = True) -> None:
         fname_r = ""
     fname   = fname_r if fname_r else default_name
     target  = base_dir / fname
-    if target.exists():
+    if path_exists(target):
         try:
             ow = input(color(f"  [!] File exists: {target}. Overwrite? [y/N]: ", C.ORANGE)).strip().lower()
         except EOFError:

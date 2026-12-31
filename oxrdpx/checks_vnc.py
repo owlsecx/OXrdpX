@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .presence import path_exists, path_is_dir, path_is_file
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -59,7 +60,7 @@ def check_vnc_auth(doc: Doc) -> List[Dict[str, Any]]:
     litpw, ln3 = _flag(doc, "passwd")
     if doc.product == "x11vnc" and isinstance(litpw, str) and litpw not in ("True", "True"):
         # could be path or literal — if short and no slash, treat as literal
-        if "/" not in litpw and not Path(litpw).exists():
+        if "/" not in litpw and not path_exists(Path(litpw)):
             if litpw == "" or is_weak_password(litpw):
                 ff.append(finding("ORX-059", evidence="-passwd=" + mask_secret(litpw), file=disp, line=ln3))
             else:
@@ -72,16 +73,16 @@ def check_vnc_auth(doc: Doc) -> List[Dict[str, Any]]:
     for p in doc.paths:
         for cand in (p.parent / "passwd", p.parent / ".vnc" / "passwd",
                      p.parent.parent / ".vnc" / "passwd"):
-            if cand.is_file():
+            if path_is_file(cand):
                 paths_to_check.append((cand, 0))
 
     seen: Set[str] = set()
     for pp, ln in paths_to_check:
-        key = str(pp.resolve()) if pp.exists() else str(pp)
+        key = str(pp.resolve()) if path_exists(pp) else str(pp)
         if key in seen:
             continue
         seen.add(key)
-        if not pp.is_file():
+        if not path_is_file(pp):
             if pwfile:
                 ff.append(finding("ORX-051", evidence="PasswordFile missing: " + str(pwfile), file=disp, line=ln))
             continue
@@ -113,7 +114,7 @@ def check_vnc_exposure(doc: Doc) -> List[Dict[str, Any]]:
     disp = doc.display
     local, ln = _flag(doc, "localhost", "Localhost", "rfblisten", "rfbListen", "listen")
     # TigerVNC: localhost=1 is safe; localhost=0 is open
-    open_bind = False
+    open_bind = unset = False
     evidence = ""
     if local is True or (isinstance(local, str) and local.lower() in ("1", "true", "yes", "127.0.0.1", "::1")):
         open_bind = False
@@ -126,10 +127,14 @@ def check_vnc_exposure(doc: Doc) -> List[Dict[str, Any]]:
     else:
         # default for many VNC servers is open; flag medium when unset on tigervnc
         if doc.product in ("tigervnc", "tightvnc") and local is None:
-            open_bind = True
-            evidence = "localhost unset (defaults to open on many builds)"
+            # Debian's own files mean "only localhost" as long as no security type is set
+            debian = any(n in doc.paths[0].name for n in ("vncserver-config-", "tigervnc.conf"))
+            if not (debian and _flag(doc, "SecurityTypes", "securitytypes")[0] is None):
+                open_bind, unset = True, True
+                evidence = "localhost unset (open on many builds)"
     if open_bind:
-        ff.append(finding("ORX-055", evidence=evidence or "open listen", file=disp, line=ln))
+        ff.append(finding("ORX-055", evidence=evidence or "open listen", file=disp, line=ln,
+                          severity="medium" if unset else None))
 
     port, ln2 = _flag(doc, "rfbport", "RFBPORT", "port")
     pn = as_int(port, None)
@@ -146,9 +151,7 @@ def check_vnc_lockout(doc: Doc) -> List[Dict[str, Any]]:
     disp = doc.display
     bt, ln = _flag(doc, "BlacklistThreshold", "blacklistthreshold")
     if doc.product == "tigervnc":
-        if bt is None:
-            ff.append(finding("ORX-056", evidence="BlacklistThreshold unset", file=disp))
-        else:
+        if bt is not None:          # unset means 5 attempts
             nbt = as_int(bt)
             if nbt is not None and nbt == 0:
                 ff.append(finding("ORX-056", evidence="BlacklistThreshold=0", file=disp, line=ln))
@@ -188,7 +191,7 @@ def check_vnc_xstartup(doc: Doc) -> List[Dict[str, Any]]:
     for p in doc.paths:
         candidates.extend([p.parent / "xstartup", p.parent / ".vnc" / "xstartup"])
     for xp in candidates:
-        if not xp.is_file():
+        if not path_is_file(xp):
             continue
         try:
             text = xp.read_text(encoding="utf-8", errors="replace")
@@ -239,7 +242,7 @@ def check_unit_secrets(doc: Doc) -> List[Dict[str, Any]]:
     if "EnvironmentFile" in doc.flags:
         ef = doc.ctx.real(str(doc.flags["EnvironmentFile"]).lstrip("-"),
                           doc.paths[0].parent if doc.paths else None)
-        if ef.is_file():
+        if path_is_file(ef):
             try:
                 for i, line in enumerate(ef.read_text(errors="replace").splitlines(), 1):
                     if "=" in line and _SENSITIVE_ENV_RE.search(line.split("=", 1)[0]):
@@ -256,7 +259,7 @@ def check_perms(doc: Doc) -> List[Dict[str, Any]]:
         return ff
     for p in doc.paths:
         disp = doc.ctx.display(p)
-        if not p.is_file():
+        if not path_is_file(p):
             continue
         if is_world_writable(p) or is_group_writable(p):
             ff.append(finding("ORX-068", evidence="mode " + mode_str(p), file=disp))
@@ -265,16 +268,14 @@ def check_perms(doc: Doc) -> List[Dict[str, Any]]:
             txt = doc.texts.get(disp) or p.read_text(errors="replace")
         except OSError:
             txt = ""
-        if is_world_readable(p) and (re.search(r"(?i)password\s*=", txt) or p.suffix == ".pem"
+        if is_world_readable(p) and (re.search(r"(?im)^\s*\$?password\w*\s*=\s*(?!ask|\s*$)\S", txt) or p.suffix == ".pem"
                                      or "passwd" in p.name):
             ff.append(finding("ORX-042", evidence="mode " + mode_str(p) + " world-readable with secrets",
                               file=disp))
         # log dirs
         for ld in (p.parent / "log", p.parent / "logs", Path("/var/log/xrdp"), Path("/var/log/vnc")):
-            real = doc.ctx.real(str(ld)) if False else ld
-            # only check if under ctx root or exists beside
             candidate = doc.ctx.real(str(ld)) if doc.ctx.root else ld
-            if candidate.is_dir() and is_world_readable(candidate):
+            if path_is_dir(candidate) and is_world_readable(candidate):
                 ff.append(finding("ORX-069", evidence=doc.ctx.display(candidate) + " mode " +
                                   mode_str(candidate), file=doc.ctx.display(candidate)))
     return ff

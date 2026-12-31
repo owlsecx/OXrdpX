@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .presence import path_entries, path_is_dir, path_is_file
 import os
 import re
 from pathlib import Path
@@ -33,6 +34,9 @@ _SKIP_DIRS = {".git", ".hg", ".svn", "proc", "sys", "dev", "run", "boot",
 def classify_path(p: Path) -> Optional[str]:
     s = str(p).replace("\\", "/")
     name = p.name
+    if re.search(r"/(?:man|doc|perl5|locale|icons|applications|bash-completion|pam[.]d)/", s) or \
+            name.endswith((".pm", ".pl", ".py", ".sh", ".gz", ".desktop", ".md", ".html", ".cnf", ".pem")):
+        return None
     if _XRDP_NAME_RE.search(s) or name.lower() == "xrdp.ini":
         return "xrdp"
     if _SESMAN_NAME_RE.search(s):
@@ -52,7 +56,7 @@ def classify_path(p: Path) -> Optional[str]:
         except OSError:
             return None
         if re.search(r"\bxrdp\b", t, re.I):
-            return "xrdp"
+            return None                 # the unit starts xrdp, its settings are in xrdp.ini
         if re.search(r"\bx11vnc\b", t, re.I):
             return "x11vnc"
         if re.search(r"\b(vncserver|Xvnc|tigervnc)\b", t, re.I):
@@ -76,17 +80,15 @@ def discover(root: Path, limit: Optional[int] = None) -> Dict[str, List[Path]]:
         "etc/systemd/system", "usr/lib/systemd/system",
     ]
     for h in hints:
-        p = root / h if not h.startswith("/") else Path(h)
-        if doc_root_join := (root / h):
-            p = doc_root_join
-        if p.is_file():
+        p = root / h
+        if path_is_file(p):
             kind = classify_path(p)
             if kind:
                 found[kind].append(p); n += 1
-        elif p.is_dir():
+        elif path_is_dir(p):
             try:
-                for sub in p.iterdir():
-                    if sub.is_file():
+                for sub in path_entries(p):
+                    if path_is_file(sub):
                         kind = classify_path(sub)
                         if kind:
                             found[kind].append(sub); n += 1
@@ -112,11 +114,11 @@ def discover(root: Path, limit: Optional[int] = None) -> Dict[str, List[Path]]:
     return found
 
 def expand_input(p: Path, product: str) -> List[Path]:
-    if p.is_file():
+    if path_is_file(p):
         return [p]
     out: List[Path] = []
-    if p.is_dir():
+    if path_is_dir(p):
         for sub in sorted(p.rglob("*")):
-            if sub.is_file() and classify_path(sub) == product:
+            if path_is_file(sub) and classify_path(sub) == product:
                 out.append(sub)
     return out

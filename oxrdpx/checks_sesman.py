@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .presence import path_is_file
 from typing import Any, Dict, List, Optional, Tuple
 
 from .checks_xrdp import _ini_line, check_xrdp_hygiene
@@ -27,7 +28,7 @@ def check_sesman(doc: Doc) -> List[Dict[str, Any]]:
         ff.append(finding("ORX-030", evidence="AllowRootLogin=" + str(ar if ar is not None else "<default true>"),
                           file=disp, line=ln))
 
-    aa, sec, ln = gget("AllowAlternateShells")
+    aa, sec, ln = gget("AllowAlternateShells", "AllowAlternateShell")
     if aa is not None and tb(aa) is True:
         ff.append(finding("ORX-031", evidence="AllowAlternateShells=" + str(aa), file=disp, line=ln))
     elif aa is None:
@@ -35,9 +36,7 @@ def check_sesman(doc: Doc) -> List[Dict[str, Any]]:
                           file=disp, severity="medium"))
 
     mr, sec, ln = gget("MaxLoginRetry")
-    if mr is None:
-        ff.append(finding("ORX-032", evidence="MaxLoginRetry unset", file=disp))
-    else:
+    if mr is not None:              # unset means 3 attempts
         n = as_int(mr, 0) or 0
         if n == 0:
             ff.append(finding("ORX-032", evidence="MaxLoginRetry=0", file=disp, line=ln))
@@ -103,7 +102,6 @@ def check_sesman(doc: Doc) -> List[Dict[str, Any]]:
             elif (u & 0o007) == 0:
                 pass
             else:
-                # world bits present in umask means those bits are stripped — actually umask 0022 is common
                 if u <= 0o002:
                     ff.append(finding("ORX-043", evidence="FileUmask=" + str(um), file=disp, line=ln))
         except ValueError:
@@ -113,7 +111,7 @@ def check_sesman(doc: Doc) -> List[Dict[str, Any]]:
     if pf:
         pp = doc.ctx.real(pf, doc.paths[0].parent if doc.paths else None)
         ev = "PasswdFile=" + pf
-        if pp.is_file() and (is_world_readable(pp) or is_world_writable(pp)):
+        if path_is_file(pp) and (is_world_readable(pp) or is_world_writable(pp)):
             ev += " mode=" + mode_str(pp)
             ff.append(finding("ORX-044", evidence=ev, file=disp, line=ln, severity="high"))
         else:

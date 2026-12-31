@@ -36,6 +36,8 @@ _XRDP_KNOWN_KEYS: Set[str] = {
     "dns_name", "enable_file_transfer", "enable_printer", "enable_port", "enable_smartcard",
     "LogFile", "LogLevel", "EnableSyslog", "SyslogLevel", "EnableConsole", "ConsoleLevel",
     "EnableProcessGroup", "AlwaysOnTop", "ls_top_window_bg_color", "ls_width", "ls_height",
+    "ini_version", "use_vsock", "fuse_mount_name", "require_credentials", "runtime_user", "runtime_group",
+    "h264_encoder", "disabled_encodings_mask", "pamusername", "pampassword", "pamsessionmng", "domain_user_separator",
 }
 
 _SESMAN_KNOWN_KEYS: Set[str] = {
@@ -46,7 +48,8 @@ _SESMAN_KNOWN_KEYS: Set[str] = {
     "DisconnectedTimeLimit", "IdleTimeLimit", "KillDisconnected", "Policy",
     "SessionVariables", "X11DisplayOffset", "MaxSessions", "KillDisconnected",
     "FileUmask", "EnableSyslog", "LogLevel", "LogFile", "SyslogLevel",
-    "AllowAlternateShells", "AllowedUsers", "AllowedGroups", "DeniedUsers", "DeniedGroups",
+    "AllowAlternateShells", "AllowAlternateShell", "ReconnectScript", "SessionSockdirGroup", "FuseMountNameColonCharReplacement",
+    "FileUmask", "FuseDirectIO", "xrdp.ini", "AllowedUsers", "AllowedGroups", "DeniedUsers", "DeniedGroups",
     "PasswdFile", "NoNewPrivileges", "FuseMountName", "EnableFuseMount",
     "SecurityLayer", "Certificate", "KeyFile", "SSLProtocols", "TLSCiphers",
 }

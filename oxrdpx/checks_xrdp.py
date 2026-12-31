@@ -1,17 +1,56 @@
 from __future__ import annotations
 
+import os
+from .presence import path_exists, path_is_file
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from .config_store import CONFIG
-from .context import _LEGACY_TLS_RE, _SNAKEOIL_HINTS, _WEAK_CIPHER_RE, as_int, host_scope, is_group_writable, is_weak_password, is_world_readable, is_world_writable, mask_secret, mode_str, tb
+from .context import _LEGACY_TLS_RE, _SNAKEOIL_HINTS, _WEAK_CIPHER_RE, host_scope, is_group_writable, is_weak_password, is_world_readable, is_world_writable, mask_secret, mode_str, tb
 from .doc import Doc
 from .rules import finding
 from .x509 import load_cert_info
 
 def _ini_line(doc: Doc, section: str, key: str) -> int:
     return doc.ini.get_line(section, key) if doc.ini else 0
+
+def _tls_file(doc: Doc, keys: Tuple[str, ...], default: str) -> str:
+    """Configured path, or the default file if it lies beside the configuration."""
+    for k in keys:
+        v = doc.ini.get("Globals", k) if doc.ini else None
+        if v:
+            return v
+    beside = doc.paths[0].parent / default if doc.paths else None
+    if beside is None or not path_exists(beside):
+        return ""
+    return doc.ctx.display(beside) if doc.ctx.root else os.path.abspath(beside)
+
+
+def _cert_and_key(doc: Doc) -> Tuple[str, str]:
+    return (_tls_file(doc, ("certificate", "cert_file"), "cert.pem"),
+            _tls_file(doc, ("key_file", "keyfile"), "key.pem"))
+
+
+_PORT_RE = re.compile(r"^(?:tcp6?://)(.*):(\d+)$", re.I)
+
+
+def _listeners(doc: Doc) -> List[Tuple[str, int]]:
+    """(host, port) of every TCP listener; `port` may be a list of numbers and tcp://host:port."""
+    addr = doc.ini.get("Globals", "address") or doc.ini.get("Globals", "listen_address") or "0.0.0.0"
+    spec = doc.ini.get("Globals", "port") or doc.ini.get("Globals", "port1") or "3389"
+    out = []
+    for part in re.split(r"[\s,]+", spec.strip()):
+        m = _PORT_RE.match(part)
+        if m:
+            host = m.group(1).strip("{}")
+            if host == ".":
+                host = "::1" if part.lower().startswith("tcp6") else "127.0.0.1"
+            out.append((host or "0.0.0.0", int(m.group(2))))
+        elif part.isdigit():
+            out.append((addr, int(part)))
+    return out                          # unix:// and vsock:// are no network listeners
+
 
 def check_xrdp_encryption(doc: Doc) -> List[Dict[str, Any]]:
     ff: List[Dict[str, Any]] = []
@@ -20,7 +59,7 @@ def check_xrdp_encryption(doc: Doc) -> List[Dict[str, Any]]:
     disp = doc.display
     sl = (doc.ini.get("Globals", "security_layer") or "").strip().lower()
     cl = (doc.ini.get("Globals", "crypt_level") or "").strip().lower()
-    cert = doc.ini.get("Globals", "certificate") or doc.ini.get("Globals", "cert_file")
+    cert = _cert_and_key(doc)[0]
     if sl == "rdp":
         ff.append(finding("ORX-001", evidence="security_layer=rdp", file=disp,
                           line=_ini_line(doc, "Globals", "security_layer")))
@@ -38,9 +77,6 @@ def check_xrdp_encryption(doc: Doc) -> List[Dict[str, Any]]:
     elif cl == "medium":
         ff.append(finding("ORX-003", evidence="crypt_level=medium", file=disp,
                           line=_ini_line(doc, "Globals", "crypt_level")))
-    elif not cl and sl in ("rdp", "negotiate", ""):
-        ff.append(finding("ORX-002", evidence="crypt_level unset (defaults vary; treat as weak with RDP layer)",
-                          file=disp, severity="medium"))
     return ff
 
 def check_xrdp_tls(doc: Doc) -> List[Dict[str, Any]]:
@@ -48,19 +84,25 @@ def check_xrdp_tls(doc: Doc) -> List[Dict[str, Any]]:
     if not doc.ini:
         return ff
     disp = doc.display
-    cert = doc.ini.get("Globals", "certificate") or doc.ini.get("Globals", "cert_file")
-    key = doc.ini.get("Globals", "key_file") or doc.ini.get("Globals", "keyfile")
+    cert, key = _cert_and_key(doc)
     base = doc.paths[0].parent if doc.paths else None
     if not cert or not key:
-        ff.append(finding("ORX-004", evidence="certificate=" + str(cert) + " key_file=" + str(key),
-                          file=disp))
+        # a single copied file says nothing about its neighbours
+        here = bool(doc.ctx.root) or str(doc.paths[0]).startswith("/etc/")
+        ff.append(finding("ORX-004", evidence=("certificate" if not cert else "key_file") +
+                          " not set and no " + ("cert.pem" if not cert else "key.pem") + " beside the configuration",
+                          file=disp, severity=None if here else "low"))
     for label, hint in (("certificate", cert), ("key_file", key)):
-        if hint and any(s in hint.lower() for s in _SNAKEOIL_HINTS):
+        if not hint:
+            continue
+        target = os.path.realpath(doc.ctx.real(hint, base)).lower()
+        if any(s in hint.lower() or s in os.path.basename(target) for s in _SNAKEOIL_HINTS):
             ff.append(finding("ORX-004", evidence=label + "=" + hint + " (snakeoil/default)",
-                              file=disp, line=_ini_line(doc, "Globals", label)))
+                              file=disp, line=_ini_line(doc, "Globals", label), severity="medium",
+                              title="xrdp uses the default certificate of the distribution"))
     if cert:
         cp = doc.ctx.real(cert, base)
-        if not cp.is_file():
+        if not path_is_file(cp):
             ff.append(finding("ORX-004", evidence="certificate file missing: " + cert, file=disp,
                               line=_ini_line(doc, "Globals", "certificate")))
         else:
@@ -96,7 +138,7 @@ def check_xrdp_tls(doc: Doc) -> List[Dict[str, Any]]:
                     ff.append(finding("ORX-077", evidence=subj[:80], file=disp))
     if key:
         kp = doc.ctx.real(key, base)
-        if kp.is_file():
+        if path_is_file(kp):
             if is_world_readable(kp) or is_world_writable(kp) or is_group_writable(kp):
                 ff.append(finding("ORX-024", evidence="key mode " + mode_str(kp),
                                   file=doc.ctx.display(kp)))
@@ -131,18 +173,17 @@ def check_xrdp_exposure(doc: Doc) -> List[Dict[str, Any]]:
     if not doc.ini:
         return ff
     disp = doc.display
-    addr = doc.ini.get("Globals", "address") or doc.ini.get("Globals", "listen_address") or "0.0.0.0"
-    port = as_int(doc.ini.get("Globals", "port") or doc.ini.get("Globals", "port1") or 3389, 3389)
-    scope = host_scope(addr)
-    if scope == "wildcard":
-        ff.append(finding("ORX-013", evidence="address=" + addr + " port=" + str(port), file=disp,
-                          line=_ini_line(doc, "Globals", "address")))
-    elif scope == "public":
-        ff.append(finding("ORX-013", evidence="address=" + addr + " (public)", file=disp,
-                          line=_ini_line(doc, "Globals", "address"), severity="high"))
-    if port == 3389 and scope in ("wildcard", "public", "private"):
-        ff.append(finding("ORX-014", evidence="port=3389", file=disp,
-                          line=_ini_line(doc, "Globals", "port")))
+    for addr, port in _listeners(doc):
+        scope = host_scope(addr)
+        line = _ini_line(doc, "Globals", "address") or _ini_line(doc, "Globals", "port")
+        if scope == "wildcard":
+            ff.append(finding("ORX-013", evidence="address=" + addr + " port=" + str(port), file=disp, line=line))
+        elif scope == "public":
+            ff.append(finding("ORX-013", evidence="address=" + addr + " (public)", file=disp,
+                              line=line, severity="high"))
+        if port == 3389 and scope in ("wildcard", "public", "private"):
+            ff.append(finding("ORX-014", evidence="port=3389", file=disp,
+                              line=_ini_line(doc, "Globals", "port")))
     return ff
 
 def check_xrdp_auth(doc: Doc) -> List[Dict[str, Any]]:
@@ -174,7 +215,7 @@ def check_xrdp_auth(doc: Doc) -> List[Dict[str, Any]]:
             has_pamish = True
     if not has_pamish:
         ff.append(finding("ORX-079", evidence="no explicit PAM session lib detected in xrdp.ini",
-                          file=disp, severity="low"))
+                          file=disp, severity="info"))
     return ff
 
 def check_xrdp_channels(doc: Doc) -> List[Dict[str, Any]]:

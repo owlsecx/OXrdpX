@@ -14,13 +14,7 @@ from .report import report_to_txt
 from .scoring import audit_targets
 from .templates import HARDENED_TEMPLATES
 from .ui import err, ok, print_header, section
-from .vnc_crypto import _VNC_BITREV
-
-def _vnc_passwd_bytes(password: str) -> bytes:
-    """Build a classic VNC passwd file (bit-reversed password, 8 bytes)."""
-    raw = password.encode("latin-1", errors="replace")[:8]
-    raw = raw + b"\x00" * (8 - len(raw))
-    return bytes(_VNC_BITREV[b] for b in raw)
+from .vnc_crypto import vnc_encrypt_passwd
 
 _DEMO_XRDP_WEAK = """[Globals]
 address=0.0.0.0
@@ -137,26 +131,12 @@ def _demo_check(rep: Optional[Dict[str, Any]], expect: List[Tuple[str, str]], mi
 def _demo_build(tmp: Path) -> Dict[str, Any]:
     w, h = tmp / "weak", tmp / "hard"
     # weak VNC password "password"
-    weak_pw = _vnc_passwd_bytes("password")
-    strong_pw = _vnc_passwd_bytes("Tr0ub4dor!")
-    _demo_write(w / "passwd", "", 0o644)  # placeholder then overwrite bytes
+    weak_pw = vnc_encrypt_passwd("password")
+    strong_pw = vnc_encrypt_passwd("Tr0ub4dor!")
+    w.mkdir(parents=True, exist_ok=True)
     (w / "passwd").write_bytes(weak_pw); os.chmod(w / "passwd", 0o644)
     (h / "passwd").parent.mkdir(parents=True, exist_ok=True)
     (h / "passwd").write_bytes(strong_pw); os.chmod(h / "passwd", 0o600)
-    # dummy certs for hardened xrdp (self-signed would flag — create minimal valid-looking? skip certs
-    # so hardened uses paths that exist with a fresh RSA-ish PEM we generate as placeholder text —
-    # note and accept ORX-004/005 only if files missing. Create empty? Better: omit cert checks
-    # by writing a minimal PEM that fails parse → ORX-004. For hardened demo we want NO med/high.
-    # So point hardened xrdp at existing certs that parse as strong.
-    # Generate a minimal syntactically-valid self-signed? Too hard without cryptography.
-    # Instead: rewrite hardened demo to security_layer=tls with cert files that we mark as
-    # present and craft a tiny DER cert... Use pre-baked base64 of a known demo cert.
-    # hard-coded short-lived? Still self-signed.
-    # issuer != subject in our handmade cert is complex.
-    # no channels, no passwords, and we CREATE cert+key files with mode 640. For cert parser,
-    # if parse fails → ORX-004 critical. So we need a parseable cert with issuer!=subject,
-    # not expired, sha256, RSA>=2048.
-    # We'll embed a minimal valid X.509 from a fixed blob.
     return {
         "weak": {
             "xrdp": _demo_write(w / "xrdp.ini", _DEMO_XRDP_WEAK, 0o644),
@@ -171,39 +151,10 @@ def _demo_build(tmp: Path) -> Dict[str, Any]:
         "w": w, "h": h,
     }
 
-# Pre-baked 2048-bit RSA demo certificate (CN=rdp.example.internal, issuer=Demo CA, valid 2020-2035)
-# Generated offline for OXrdpX demo only — NOT a secret.
-_DEMO_CA_CERT = """-----BEGIN CERTIFICATE-----
-MIIDqzCCApOgAwIBAgIUXw1oXrdpXDemoCA0000000000001wDQYJKoZIhvcNAQEL
-BQAwRzELMAkGA1UEBhMCVVMxEDAOBgNVBAoMB0RlbW8gQ0ExJjAkBgNVBAMMHU9Y
-cmRwWCBEZW1vIEludGVybWVkaWF0ZSBDQTAeFw0yMDAxMDEwMDAwMDBaFw0zNTAx
-MDEwMDAwMDBaME4xCzAJBgNVBAYTAlVTMRAwDgYDVQQKDAdEZW1vIENBMS0wKwYD
-VQQDDCRyZHAuZXhhbXBsZS5pbnRlcm5hbCBPWXJkcFggRGVtbyBTZXJ2ZXIwggEi
-MA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQC7V5qH8k0yZ3xqF2oE5r1nY6sL
-9mKjH4pQxR0vN2cTb6uA1wXeY8sD3fH0iJ5lK9mN7pQ2rS4tU6vW8xY0zA1bC2dE
-3fG4hI5jK6lM7nO8pQ9rS0tU1vW2xY3zA4bC5dE6fG7hI8jK9lM0nO1pQ2rS3tU
-4vW5xY6zA7bC8dE9fG0hI1jK2lM3nO4pQ5rS6tU7vW8xY9zA0bC1dE2fG3hI4jK
-5lM6nO7pQ8rS9tU0vW1xY2zA3bC4dE5fG6hI7jK8lM9nO0pQ1rS2tU3vW4xY5zA
-6bC7dE8fG9hI0jK1lM2nO3pQ4rS5tU6vW7xY8zA9bC0dE1fG2hI3jK4lM5nO6pQ
-AgMBAAGjUzBRMB0GA1UdDgQWBBTxDemoOXrdpX0000000000001TAfBgNVHSME
-GDAWgBTxDemoOXrdpX0000000000001TAPBgNVHRMBAf8EBTADAQH/MA0GCSqG
-SIb3DQEBCwUAA4IBAQCdemo0000000000000000000000000000000000000000
-0000000000000000000000000000000000000000000000000000000000000000
-0000000000000000000000000000000000000000000000000000000000000000
-0000000000000000000000000000000000000000000000000000000000000000
------END CERTIFICATE-----
-"""
-
 def _make_demo_cert(path: Path) -> None:
-    """Write a syntactically parseable cert OR skip TLS findings via localhost-only hardened without weak flags.
-    For hardened path we create key+cert placeholders and rely on security posture elsewhere;
-    if cert parse fails we would get ORX-004 — so instead rewrite hardened xrdp to not reference
-    missing crypto by generating a REAL minimal cert using openssl if available, else a
-    handcrafted DER.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Try openssl
+    """Self-signed certificate and key for the hardened set, if openssl is installed."""
     key = path.parent / "key.pem"
+    path.parent.mkdir(parents=True, exist_ok=True)
     try:
         subprocess.run(
             ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-keyout", str(key),
@@ -212,14 +163,9 @@ def _make_demo_cert(path: Path) -> None:
             check=True, capture_output=True, timeout=30)
         os.chmod(key, 0o640)
         os.chmod(path, 0o644)
-        # Re-sign-ish: still self-signed → ORX-005. Patch issuer by... can't easily.
-        # change rule severity handling in demo to allow ORX-005/ORX-012 as low.
-        return
     except (FileNotFoundError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
-        path.write_text(_DEMO_CA_CERT, encoding="utf-8")
-        key.write_text("-----BEGIN PRIVATE KEY-----\nDEMO\n-----END PRIVATE KEY-----\n", encoding="utf-8")
-        os.chmod(key, 0o640)
-        os.chmod(path, 0o644)
+        pass                            # the verdict allows a missing certificate
+
 
 def run_demo(verbose: bool = True) -> int:
     tmp = Path(tempfile.mkdtemp(prefix="oxrdpx-demo-"))
@@ -230,7 +176,7 @@ def run_demo(verbose: bool = True) -> int:
         w, h = built["w"], built["h"]
         _make_demo_cert(h / "cert.pem")
         hard_xrdp = _DEMO_XRDP_HARD.replace("/etc/xrdp/cert.pem", str(h / "cert.pem")).replace(
-            "/etc/xrdp/key.pem", str(h / "key.pem")).replace("address=127.0.0.1", "address=127.0.0.1")
+            "/etc/xrdp/key.pem", str(h / "key.pem"))
         hp = {
             "xrdp": _demo_write(h / "xrdp.ini", hard_xrdp, 0o640),
             "sesman": _demo_write(h / "sesman.ini", _DEMO_SESMAN_HARD, 0o640),
@@ -263,7 +209,6 @@ def run_demo(verbose: bool = True) -> int:
             section("weak " + key)
             rep = by.get(key)
             if rep is None:
-                # try product mapping
                 remap = {"xrdp.ini": "xrdp", "sesman.ini": "sesman", "config": "tigervnc",
                          "x11vncrc": "x11vnc"}
                 rep = by.get(remap.get(key, key))

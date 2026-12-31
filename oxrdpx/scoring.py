@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from .presence import path_is_dir
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Set, Tuple
@@ -95,7 +96,7 @@ def audit_targets(targets: Dict[str, List[Path]], ctx: Ctx) -> Dict[str, Any]:
     for product in PRODUCTS:
         files: List[Path] = []
         for p in targets.get(product, []):
-            if p.is_dir():
+            if path_is_dir(p):
                 files.extend(expand_input(p, product))
             else:
                 files.append(p)

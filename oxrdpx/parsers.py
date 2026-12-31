@@ -74,25 +74,23 @@ def parse_ini(text: str, path: Path, display: str = "",
                 doc.sections[cur] = {}
                 doc.section_order.append(cur)
             continue
-        if "=" in line:
+        perl = re.match(r"\$(\w+)\s*=\s*(['\"]?)(.*?)\2\s*;?\s*$", line)
+        if perl:                        # Debian's TigerVNC files: $localhost = "yes";
+            doc.sections[cur][perl.group(1)] = perl.group(3)
+            doc.lines[(cur, perl.group(1))] = i
+        elif "=" in line:
             k, v = line.split("=", 1)
             k, v = k.strip(), v.strip().strip('"').strip("'")
-            if k in doc.sections[cur]:
+            if k in doc.sections[cur] and not k.lower().startswith("param"):    # param lines form a list
                 doc.duplicates.append((cur, k, i))
             doc.sections[cur][k] = v
             doc.lines[(cur, k)] = i
             if known is not None and k.lower() not in {x.lower() for x in known}:
                 # allow channel.* wildcards and Param*
                 if not (k.lower().startswith("channel.") or k.lower().startswith("param")
-                        or k.startswith("ls_") or k.startswith("Session")):
+                        or k.startswith("ls_") or k.startswith("Session")
+                        or cur.lower() in ("channels", "sessionvariables", "loggingperlogger", "chansrvlogging")):
                     doc.unknown_keys.append((cur, k, i))
-        elif " " in line and not line.startswith("["):
-            # TigerVNC perl legacy: $key = "value";
-            m = re.match(r"\$?(\w+)\s*=\s*['\"]?(.*?)['\"]?\s*;?\s*$", line)
-            if m:
-                k, v = m.group(1), m.group(2)
-                doc.sections[cur][k] = v
-                doc.lines[(cur, k)] = i
     return doc
 
 def parse_kv_config(text: str, path: Path, display: str = "") -> IniFile:
